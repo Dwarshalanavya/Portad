@@ -60,14 +60,20 @@ Never commit service account keys, tokens, or other secrets.
 
 ## CORS Configuration
 
-The Backend currently allows browser requests from these origins:
+The Backend allows browser requests from these origins:
 
-- `http://localhost:3000`
+- `http://localhost:3000` (and any other `localhost` / `127.0.0.1` port)
 - `https://portad.vishmuka.in`
+- `https://porta-d.vercel.app` and `https://porta-d-*.indianjobstechs-projects.vercel.app` (Vercel deployments and previews)
 
-CORS does not allow credentials, permits GET, POST, and OPTIONS methods, and allows the Authorization and Content-Type headers for these explicitly configured origins.
+CORS does not allow credentials, permits GET, POST, and OPTIONS methods, and allows the Authorization and Content-Type headers for these origins.
 
-Additional Dashboard origins must be explicitly added to the Backend configuration.
+Origins are configured with two settings:
+
+- `PORTAD_CORS_ALLOW_ORIGINS` — comma-separated exact origins.
+- `PORTAD_CORS_ALLOW_ORIGIN_REGEX` — a regular expression matched against the request origin, used for dynamic hosts such as local dev ports and Vercel preview URLs.
+
+Additional Dashboard origins must be added to one of these settings.
 
 ## Run the Backend
 
@@ -96,6 +102,10 @@ http://127.0.0.1:8000/docs
 | POST | `/api/v1/jobs` | Upload a package to queue a hosted package check |
 | GET | `/api/v1/jobs` | List the signed-in user's recent jobs |
 | GET | `/api/v1/jobs/{job_id}` | Get one job owned by the signed-in user |
+| GET | `/api/v1/jobs/{job_id}/artifact` | Download the generated workspace ZIP |
+| POST | `/api/v1/jobs/{job_id}/cancel` | Cancel a queued or running job |
+| POST | `/api/v1/jobs/{job_id}/retry` | Queue a finished job for another attempt |
+| POST | `/api/v1/jobs/{job_id}/resume` | Queue a cancelled job again |
 
 The `/api/v1/me` endpoint requires a valid Firebase ID token in the Authorization header:
 
@@ -224,7 +234,7 @@ Implemented locally:
 - PostgreSQL database foundation with SQLAlchemy engine, session dependency, connection checks, and clear database errors.
 - Alembic configuration and migrations for users, workspaces, memberships, and jobs.
 - Readiness checks for the database, Firebase Admin, and Core API.
-- Authenticated hosted job API and background package-validation worker.
+- Authenticated hosted job API and background worker that validates packages and renders Huly workspace import files.
 
 ## Limitations
 
@@ -232,4 +242,8 @@ Implemented locally:
 - Readiness checks database connectivity, Firebase Admin initialization, and Core API reachability.
 - `/api/v1/capabilities` depends on the Core API and returns `503` when Core is unreachable.
 - Unit tests use SQLite. Integration tests require a dedicated PostgreSQL database; they are skipped when `PORTAD_TEST_DATABASE_URL` is not set.
-- Hosted jobs currently validate packages only. Workspace import execution, cancel, retry, resume, workspace/user CRUD endpoints, RBAC, invitations, and audit events are future implementation work.
+- Hosted workspace import is available for the Huly target. The worker renders the Huly Unified Import Format files and returns them as a ZIP download. It does not push data into a hosted Huly account.
+- Other targets still validate packages locally. Workspace/user CRUD endpoints, RBAC, invitations, and audit events are future implementation work.
+- A job fails after 3 attempts. Retry and resume return `409` when no attempts remain.
+- Uploads are rate limited to 10 jobs per 10 minutes for each user (`PORTAD_JOB_UPLOAD_LIMIT` and `PORTAD_JOB_UPLOAD_WINDOW_SECONDS`). Extra uploads return `429`.
+- The backend installs the `portad` Core package from the vendored wheel at `backend/vendor/portad-0.1.0-py3-none-any.whl`. Build a new wheel from the PortaD repo root with `uv build --wheel --out-dir <backend>/vendor` when Core changes. Railway cannot fetch the private repo over Git.

@@ -12,13 +12,24 @@ import {
 import Reveal from "@/components/reveal";
 import { Section, SectionHeading } from "@/components/section";
 import { useAuth } from "@/lib/auth";
-import { fetchJobs, type Job, type JobStatus } from "@/lib/jobs";
+import {
+  cancelJob,
+  downloadJobArtifact,
+  fetchJobs,
+  resumeJob,
+  retryJob,
+  type Job,
+  type JobStatus,
+} from "@/lib/jobs";
+
+const MAX_ATTEMPTS = 3;
+type JobAction = "cancel" | "retry" | "resume";
 
 const FEATURES = [
   {
     icon: IconUpload,
     title: "Server-side package check",
-    body: "Checks ZIP structure, manifest, and SHA-256 checksums in the backend worker",
+    body: "Checks ZIP structure, manifest, and SHA-256 checksums, then renders the Huly workspace files",
   },
   {
     icon: IconRefresh,
@@ -59,7 +70,40 @@ function statusLabel(status: JobStatus): string {
   return status.charAt(0).toUpperCase() + status.slice(1);
 }
 
-function JobCard({ job }: { job: Job }) {
+function canRetry(job: Job): boolean {
+  return (
+    (job.status === "failed" || job.status === "succeeded") &&
+    job.stage !== "cancelled" &&
+    !job.attempts_exhausted &&
+    job.attempts < MAX_ATTEMPTS
+  );
+}
+
+function canResume(job: Job): boolean {
+  return (
+    job.status === "failed" &&
+    job.stage === "cancelled" &&
+    !job.attempts_exhausted &&
+    job.attempts < MAX_ATTEMPTS
+  );
+}
+
+function JobCard({
+  job,
+  busy,
+  downloading,
+  onAction,
+  onDownload,
+}: {
+  job: Job;
+  busy: boolean;
+  downloading: boolean;
+  onAction: (job: Job, action: JobAction) => void;
+  onDownload: (job: Job) => void;
+}) {
+  const actionButtonClass =
+    "rounded-full border border-slate-300 bg-white px-4 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-white/15 dark:bg-transparent dark:text-frost-300 dark:hover:bg-white/[0.04]";
+
   return (
     <li
       data-testid="job-card"
@@ -151,13 +195,88 @@ function JobCard({ job }: { job: Job }) {
               <dd className="inline">{job.result.source}</dd>
             </div>
           )}
+          {job.result.workspace_import && (
+            <div>
+              <dt className="inline font-semibold">Workspace files: </dt>
+              <dd className="inline">
+                {job.result.workspace_import.files_written}
+              </dd>
+            </div>
+          )}
+          {job.result.workspace_import && (
+            <div>
+              <dt className="inline font-semibold">Projects: </dt>
+              <dd className="inline">
+                {job.result.workspace_import.projects}
+              </dd>
+            </div>
+          )}
         </dl>
       )}
 
-      <p className="mt-4 text-xs text-slate-500 dark:text-frost-600">
+      {job.artifact_name && (
+        <div className="mt-3">
+          <button
+            type="button"
+            disabled={downloading}
+            onClick={() => onDownload(job)}
+            className="btn-primary inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {downloading ? "Preparing download…" : "Download workspace"}
+          </button>
+          <span className="ml-2 break-all font-mono text-xs text-slate-500 dark:text-frost-600">
+            {job.artifact_name}
+            {job.artifact_size ? ` · ${formatBytes(job.artifact_size)}` : ""}
+          </span>
+        </div>
+      )}
+
+      <p className="mt-4 break-all text-xs text-slate-500 dark:text-frost-600">
+        Job {job.id} · Attempt {Math.max(job.attempts, 1)} of {MAX_ATTEMPTS}
+      </p>
+
+      <p className="mt-1 text-xs text-slate-500 dark:text-frost-600">
         Created {formatDate(job.created_at)}
         {job.finished_at ? ` · Finished ${formatDate(job.finished_at)}` : ""}
       </p>
+
+      {(job.status === "queued" ||
+        job.status === "running" ||
+        canRetry(job) ||
+        canResume(job)) && (
+        <div className="mt-4 flex flex-wrap gap-2">
+          {(job.status === "queued" || job.status === "running") && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onAction(job, "cancel")}
+              className={actionButtonClass}
+            >
+              Cancel job
+            </button>
+          )}
+          {canRetry(job) && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onAction(job, "retry")}
+              className={actionButtonClass}
+            >
+              Retry job
+            </button>
+          )}
+          {canResume(job) && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onAction(job, "resume")}
+              className={actionButtonClass}
+            >
+              Resume job
+            </button>
+          )}
+        </div>
+      )}
     </li>
   );
 }
@@ -167,6 +286,9 @@ export default function JobsView() {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [busyJobId, setBusyJobId] = useState<string | null>(null);
+  const [downloadingJobId, setDownloadingJobId] = useState<string | null>(null);
   const sessionKey = session
     ? `${session.uid ?? session.email}:${session.since}`
     : null;
@@ -203,6 +325,56 @@ export default function JobsView() {
         setError(err instanceof Error ? err.message : "Could not load jobs.");
       });
   }, [sessionKey]);
+
+  const handleAction = useCallback(
+    (job: Job, action: JobAction) => {
+      setBusyJobId(job.id);
+      setActionError(null);
+      const run =
+        action === "cancel"
+          ? cancelJob
+          : action === "retry"
+            ? retryJob
+            : resumeJob;
+      run(job.id)
+        .then(() => {
+          refreshJobs();
+        })
+        .catch((err: unknown) => {
+          setActionError(
+            err instanceof Error ? err.message : "Could not update the job.",
+          );
+        })
+        .finally(() => {
+          setBusyJobId(null);
+        });
+    },
+    [refreshJobs],
+  );
+
+  const handleDownload = useCallback((job: Job) => {
+    setDownloadingJobId(job.id);
+    setActionError(null);
+    downloadJobArtifact(job.id)
+      .then((blob) => {
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = job.artifact_name ?? "workspace.zip";
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(url);
+      })
+      .catch((err: unknown) => {
+        setActionError(
+          err instanceof Error ? err.message : "Could not download the artifact.",
+        );
+      })
+      .finally(() => {
+        setDownloadingJobId(null);
+      });
+  }, []);
 
   useEffect(() => {
     if (!sessionKey || loadedKey !== sessionKey) return;
@@ -308,11 +480,28 @@ export default function JobsView() {
           )}
 
           {!showLoading && session && !error && jobs.length > 0 && (
-            <ul className="grid gap-4">
-              {jobs.map((job) => (
-                <JobCard key={job.id} job={job} />
-              ))}
-            </ul>
+            <>
+              {actionError && (
+                <p
+                  role="alert"
+                  className="mb-4 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-950/30 dark:text-red-300"
+                >
+                  {actionError}
+                </p>
+              )}
+              <ul className="grid gap-4">
+                {jobs.map((job) => (
+                  <JobCard
+                    key={job.id}
+                    job={job}
+                    busy={busyJobId === job.id}
+                    downloading={downloadingJobId === job.id}
+                    onAction={handleAction}
+                    onDownload={handleDownload}
+                  />
+                ))}
+              </ul>
+            </>
           )}
         </div>
       </Reveal>
@@ -339,8 +528,8 @@ export default function JobsView() {
       </div>
 
       <p className="mt-10 text-center text-xs text-slate-500 dark:text-frost-600">
-        Jobs are stored in Postgres and checked by the backend worker. Hosted
-        workspace import is not enabled yet.
+        Jobs are stored in Postgres. The backend worker validates the package,
+        renders the Huly workspace files, and keeps them for download.
       </p>
     </Section>
   );

@@ -25,7 +25,7 @@ Done and working:
 - Railway PostgreSQL migration ran during deploy.
 - PostgreSQL integration tests pass against a dedicated Railway test database (8 tests).
 
-**Main product gap:** Hosted jobs currently validate packages only. They do not run the full workspace import yet, and cancel/retry/resume are not implemented.
+**Main product gap:** Hosted jobs validate packages and render Huly workspace import files for download. They do not push data into a hosted Huly account yet. Cancel, retry, and resume work in the backend and `/jobs` page.
 
 ## 2. P0 — Must Complete Before Hosted Product Works
 
@@ -36,12 +36,16 @@ Current state:
 - `/migrate` Step 4 uploads a package to `POST /api/v1/jobs` for signed-in users.
 - `/jobs` requires sign-in, lists real jobs, shows status/progress/errors, and polls active jobs every 3 seconds.
 - Backend has `jobs` table/migration, create/list/get APIs, and a worker that validates package structure and checksums.
+- Backend has cancel, retry, and resume APIs: `POST /api/v1/jobs/{id}/cancel`, `/retry`, and `/resume`. `/jobs` shows the matching buttons.
+- The worker tries up to 3 attempts for a failed package check. Exhausted jobs stay failed and reject retry and resume with `409`.
+- Cancelled jobs are stored as `failed` with `stage = "cancelled"`. Resume queues them again.
+- The worker validates packages with PortaD Core and renders the Huly Unified Import Format workspace files. The generated workspace ZIP is stored with the job and downloaded from `GET /api/v1/jobs/{id}/artifact` or the `/jobs` page.
+- Jobs run the Core package validation (structural, referential, and integrity checks) before the import step.
 
 Still pending:
 
-- Add cancel, retry, and resume APIs and worker actions.
-- Add a worker runner that executes the full PortaD workspace import, with target credentials and checkpoint reconciliation.
-- Add job checkpoints and package retention policy.
+- Push generated workspace files into a remote target account when Core adds a hosted runner contract.
+- Persist object-level job checkpoints in Postgres and add a package retention policy.
 - Related items: PortaD Core issues #8 and #9.
 
 ### 2.2 Connect the dashboard to the deployed backend
@@ -115,8 +119,9 @@ Pending work:
 
 ### 3.3 Jobs page complete states
 
-- `/jobs` now shows source, target, package, status, progress, timestamps, message, error, and validation result.
-- Still pending: show job ID, support cancel/retry where safe, and add partial states.
+- `/jobs` now shows source, target, package, status, progress, timestamps, message, error, validation result, workspace file counts, and an artifact download button.
+- Job cards show the job ID and attempt count. Users can cancel queued/running jobs, retry failed jobs, and resume cancelled jobs.
+- Still pending: partial import states after the import runner exists.
 - Timeout/offline errors are mapped to clear messages; add dedicated tests for polling timeouts if needed.
 
 ### 3.4 Backend operational readiness
@@ -124,7 +129,7 @@ Pending work:
 - `/readyz` now covers database, Firebase Admin, and Core API.
 - Still pending: structured logs, request ID checks, and error tests for new endpoints.
 - Verify CORS for production and fallback Vercel domains.
-- Add rate limits and upload limits for job creation.
+- Upload limits exist (25 MB). Job creation has a per-user rate limit (10 uploads per 10 minutes, configurable).
 - Add backup and recovery instructions for Postgres.
 
 ### 3.5 Controlled pilot and release evidence
