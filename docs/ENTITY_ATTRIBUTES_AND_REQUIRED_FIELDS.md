@@ -229,7 +229,7 @@ All inherit the common fields from Section 2.
 | Level 2 (Referential) | `parent_id` resolves in package | `UNRESOLVED_REFERENCE` | All 19 entities |
 | Level 2 (Referential) | `relation.from` & `relation.to` resolve | `UNRESOLVED_REFERENCE` | Prototype (`relation`) |
 | Level 2 (Referential) | `database_record.database_id` resolves | `UNRESOLVED_REFERENCE` | Prototype (`database_record`) |
-| Level 2 (Referential) | `portad-richtext` `image.attachment_id` resolves | `UNRESOLVED_REFERENCE` | Prototype (`page`, `database_record`) |
+| Level 2 (Referential) | `portad-richtext` `image.attachment_id` resolves | `UNRESOLVED_REFERENCE` | Any entity containing rich-text content, including `page`, `document`, and `database_record` |
 | Level 2 (Referential) | `team.member_ids[]` resolve | `UNRESOLVED_REFERENCE` | Broader Core (`team`) |
 | Level 2 (Referential) | `task.assignee_ids[]` resolve | `UNRESOLVED_REFERENCE` | Broader Core (`task`) |
 | Level 2 (Referential) | `comment.thread_id` resolves (when non-null) | `UNRESOLVED_REFERENCE` | Broader Core (`comment`) |
